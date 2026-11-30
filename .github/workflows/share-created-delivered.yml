@@ -1,8 +1,8 @@
 name: Share Anchanto created/delivered (SharePoint)
 
-# Once a day: rebuild Anchanto_Created_Delivered_<year>.parquet (Order Number, Item Name, Order Status,
+# Once a day: rebuild zipped CSVs Anchanto_Created_Delivered_<start>_<end>.zip, one per 10-day period (Order Number, Item Name, Order Status,
 # CreatedOn, DeliveredOn - orders created this year) from the PRODUCTION parquet
-# gs://bucket_som/sales_parquet/Anchanto.parquet and overwrite it in SharePoint
+# gs://bucket_som/sales_parquet/Anchanto.parquet and overwrite changed ones in SharePoint
 # TradeMarketingSAS / Shared Documents / SOM / Anchanto_Shared (plus _last_updated.txt).
 # Skips when the production parquet has not changed since the last publish, and refuses to
 # publish an extract with < 98% of the last one's rows (run manually with force=true if real).
