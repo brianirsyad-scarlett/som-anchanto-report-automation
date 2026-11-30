@@ -1,9 +1,9 @@
-name: Share Anchanto created/delivered (SharePoint)
+name: Share Anchanto daily quantity (SharePoint)
 
-# Once a day: rebuild zipped CSVs Anchanto_Created_Delivered_<start>_<end>.zip, one per 10-day period (Order Number, Item Name, Order Status,
-# CreatedOn, DeliveredOn - orders created this year) from the PRODUCTION parquet
-# gs://bucket_som/sales_parquet/Anchanto.parquet and overwrite changed ones in SharePoint
-# TradeMarketingSAS / Shared Documents / SOM / Anchanto_Shared (plus _last_updated.txt).
+# Once a day: rebuild Anchanto_Daily_Quantity_<year>.csv (CreatedOn date, Marketplace, ItemName, Quantity = sum of
+# Ordered Quantity, orders created this year, all statuses) from the PRODUCTION parquet
+# gs://bucket_som/sales_parquet/Anchanto.parquet and overwrite it in SharePoint
+# TradeMarketingSAS / Shared Documents / SOM / Anchanto_Shared (plus _last_updated.txt; old parquet/zip files are removed).
 # Skips when the production parquet has not changed since the last publish, and refuses to
 # publish an extract with < 98% of the last one's rows (run manually with force=true if real).
 # Microsoft login: the som-sellthrough token cache in GCS (no extra secrets here).
@@ -59,7 +59,7 @@ jobs:
         run: |
           gh issue create --repo "$GITHUB_REPOSITORY" --assignee brianirsyad-scarlett \
             --title "MAIL|Anchanto SharePoint share failed" \
-            --body "The daily Anchanto_Created_Delivered upload failed - see the run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            --body "The daily Anchanto_Daily_Quantity upload failed - see the run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: Remove credentials
         if: always()
