@@ -1,0 +1,66 @@
+name: Share Anchanto created/delivered (SharePoint)
+
+# Once a day: rebuild Anchanto_Created_Delivered_<year>.parquet (Order Number, Item Name, Order Status,
+# CreatedOn, DeliveredOn - orders created this year) from the PRODUCTION parquet
+# gs://bucket_som/sales_parquet/Anchanto.parquet and overwrite it in SharePoint
+# TradeMarketingSAS / Shared Documents / SOM / Anchanto_Shared (plus _last_updated.txt).
+# Skips when the production parquet has not changed since the last publish, and refuses to
+# publish an extract with < 98% of the last one's rows (run manually with force=true if real).
+# Microsoft login: the som-sellthrough token cache in GCS (no extra secrets here).
+on:
+  schedule:
+    - cron: "37 1 * * *"     # 08:37 WIB, after the 07:00 WIB final Sell In promote
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish even if unchanged or if the row count dropped > 2%"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write   # failure mail = a MAIL| issue; Power Automate mails it
+
+concurrency:
+  group: anchanto-share
+  cancel-in-progress: false
+
+jobs:
+  share:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PYTHONIOENCODING: utf-8
+      GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/gcp_key.json
+      FORCE: ${{ inputs.force || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-storage pyarrow msal requests
+
+      - name: Write GCS credentials from secret
+        run: |
+          cat <<'EOF' > gcp_key.json
+          ${{ secrets.GCP_SA_KEY }}
+          EOF
+
+      - name: Build and upload to SharePoint
+        run: python -u share_created_delivered.py
+
+      - name: Mail on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --assignee brianirsyad-scarlett \
+            --title "MAIL|Anchanto SharePoint share failed" \
+            --body "The daily Anchanto_Created_Delivered upload failed - see the run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Remove credentials
+        if: always()
+        run: rm -f gcp_key.json
