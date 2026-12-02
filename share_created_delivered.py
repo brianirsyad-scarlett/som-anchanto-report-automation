@@ -19,6 +19,7 @@ published one, or if the source parquet has not changed since the last publish (
 import base64
 import datetime as dt
 import hashlib
+import html
 import io
 import json
 import os
@@ -75,6 +76,25 @@ def graph_token() -> str:
     return res["access_token"]
 
 
+def clean_text(col):
+    """Names in the master data contain HTML entities and odd spaces (e.g. 'KEY CHAIN MACRAME&NBSP;APDS': the ';'
+    broke the row for users whose Excel list separator is ';'). Decode entities, turn every kind of space into one
+    plain space, drop control characters, tabs and ';'; keep everything else."""
+    cache = {}
+    out = []
+    for v in col.to_pylist():
+        if v not in cache:
+            x = v
+            if x is not None:
+                x = re.sub(r"&nbsp;?", " ", x, flags=re.IGNORECASE)   # html.unescape only knows lower case
+                x = html.unescape(x).replace("\xa0", " ").replace(";", " ")
+                x = re.sub(r"[\x00-\x1f\x7f]", " ", x)
+                x = re.sub(r"\s+", " ", x).strip()
+            cache[v] = x
+        out.append(cache[v])
+    return pa.array(out, pa.string())
+
+
 MKT_FIX = {"END_NEXUS": "ENDORSE"}   # Power BI labels: no MPL_/WNJ_ prefix, END_NEXUS = ENDORSE
 KEYS = ["CreatedOn", "Marketplace", "Brand", "Category", "TypeOfItem", "OrderStatus", "ProductName", "ItemName"]
 
@@ -94,7 +114,7 @@ def build(src: str):
     mk = pc.replace_substring_regex(mk, r"^(MPL|WNJ)_", "")
     t = pa.table({"CreatedOn": pc.cast(t["CreatedOn"], pa.date32()), "Marketplace": mk, "Brand": t["Brand"], "Category": t["Category"],
                   "TypeOfItem": t["Type of Item"], "OrderStatus": t["Order Status"],
-                  "ProductName": t["Product Name"], "ItemName": t["Item Name"],
+                  "ProductName": clean_text(t["Product Name"]), "ItemName": clean_text(t["Item Name"]),
                   "Quantity": t["Ordered Quantity"]})
     g = t.group_by(KEYS).aggregate([("Quantity", "sum")])
     g = g.rename_columns(["Quantity" if n == "Quantity_sum" else n for n in g.column_names])
