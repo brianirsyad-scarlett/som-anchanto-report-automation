@@ -1,7 +1,7 @@
 name: Share Anchanto daily quantity (SharePoint)
 
-# Once a day: rebuild Anchanto_Daily_Quantity_<year>.csv (CreatedOn date, Marketplace, ItemName, Quantity = sum of
-# Ordered Quantity, orders created this year, all statuses) from the PRODUCTION parquet
+# Once a day: rebuild Anchanto_Daily_Quantity_<year>.csv (CreatedOn date, Marketplace, Brand, TypeOfItem, OrderStatus, ItemName, Quantity = sum of
+# Ordered Quantity, orders created this year, nothing filtered out) from the PRODUCTION parquet
 # gs://bucket_som/sales_parquet/Anchanto.parquet and overwrite it in SharePoint
 # TradeMarketingSAS / Shared Documents / SOM / Anchanto_Shared (plus _last_updated.txt; old parquet/zip files are removed).
 # Skips when the production parquet has not changed since the last publish, and refuses to

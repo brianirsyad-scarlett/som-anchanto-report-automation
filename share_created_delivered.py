@@ -3,10 +3,10 @@
 Reads the PRODUCTION parquet gs://bucket_som/sales_parquet/Anchanto.parquet (the file BigQuery and
 Power BI use) and writes ONE csv with four columns:
 
-    CreatedOn (date) | Marketplace | ItemName | Quantity (sum of Ordered Quantity, all order statuses)
+    CreatedOn (date) | Marketplace | Brand | TypeOfItem | OrderStatus | ItemName | Quantity (sum of Ordered Quantity)
 
 for orders created from 1 Jan of YEAR, to the SharePoint folder TradeMarketingSAS / Shared Documents / SOM /
-Anchanto_Shared as Anchanto_Daily_Quantity_<YEAR>.csv (~130k rows, ~6 MB, opens directly in Excel), overwritten
+Anchanto_Shared as Anchanto_Daily_Quantity_<YEAR>.csv (~280k rows, ~25 MB, opens directly in Excel; no filter applied - users filter brand/type/status themselves), overwritten
 every run, plus a small _last_updated.txt. Old files of earlier formats (parquet / period zips) are removed.
 
 Auth: the existing delegated Microsoft Graph token cache of som-sellthrough in
@@ -75,18 +75,30 @@ def graph_token() -> str:
     return res["access_token"]
 
 
+MKT_FIX = {"END_NEXUS": "ENDORSE"}   # Power BI labels: no MPL_/WNJ_ prefix, END_NEXUS = ENDORSE
+KEYS = ["CreatedOn", "Marketplace", "Brand", "TypeOfItem", "OrderStatus", "ItemName"]
+
+
 def build(src: str):
-    """-> (source rows, table CreatedOn | Marketplace | ItemName | Quantity)."""
-    t = pq.read_table(src, columns=["CreatedOn", "Marketplace", "Item Name", "Ordered Quantity"])
+    """-> (source rows, table CreatedOn | Marketplace | Brand | TypeOfItem | OrderStatus | ItemName | Quantity).
+
+    No filter on brand / item type / status: every Online Official filter stays available to the user."""
+    t = pq.read_table(src, columns=["CreatedOn", "Marketplace", "Brand", "Type of Item", "Order Status",
+                                    "Item Name", "Ordered Quantity"])
     start = pa.scalar(dt.datetime(YEAR, 1, 1), pa.timestamp("us"))
     end = pa.scalar(dt.datetime(YEAR + 1, 1, 1), pa.timestamp("us"))
     t = t.filter(pc.and_(pc.greater_equal(t["CreatedOn"], start), pc.less(t["CreatedOn"], end)))
-    t = pa.table({"CreatedOn": pc.cast(t["CreatedOn"], pa.date32()), "Marketplace": t["Marketplace"],
-                  "ItemName": t["Item Name"], "Quantity": t["Ordered Quantity"]})
-    g = t.group_by(["CreatedOn", "Marketplace", "ItemName"]).aggregate([("Quantity", "sum")])
+    mk = t["Marketplace"]
+    for old, new in MKT_FIX.items():
+        mk = pc.if_else(pc.equal(mk, old), new, mk)
+    mk = pc.replace_substring_regex(mk, r"^(MPL|WNJ)_", "")
+    t = pa.table({"CreatedOn": pc.cast(t["CreatedOn"], pa.date32()), "Marketplace": mk, "Brand": t["Brand"],
+                  "TypeOfItem": t["Type of Item"], "OrderStatus": t["Order Status"], "ItemName": t["Item Name"],
+                  "Quantity": t["Ordered Quantity"]})
+    g = t.group_by(KEYS).aggregate([("Quantity", "sum")])
     g = g.rename_columns(["Quantity" if n == "Quantity_sum" else n for n in g.column_names])
-    g = g.select(["CreatedOn", "Marketplace", "ItemName", "Quantity"])
-    g = g.sort_by([("CreatedOn", "ascending"), ("Marketplace", "ascending"), ("ItemName", "ascending")])
+    g = g.select(KEYS + ["Quantity"])
+    g = g.sort_by([(k, "ascending") for k in KEYS])
     return t.num_rows, g
 
 
@@ -155,7 +167,7 @@ def main():
           f"{sblob.size / 1e6:.0f} MB", flush=True)
     st = bucket.blob(STATE_BLOB)
     last = json.loads(st.download_as_text()) if st.exists() else {}
-    is_new_fmt = last.get("format") == "daily-qty"
+    is_new_fmt = last.get("format") == "daily-qty-7"
     if is_new_fmt and last.get("source_updated") == sblob.updated.isoformat() and not FORCE:
         print("source unchanged since the last publish - nothing to do", flush=True)
         return
@@ -186,12 +198,13 @@ def main():
                 f"Updated     : {now:%Y-%m-%d %H:%M} WIB\n"
                 f"Source      : Anchanto (production parquet, updated {sblob.updated.astimezone(WIB):%Y-%m-%d %H:%M} WIB)\n"
                 f"Scope       : orders created from {YEAR}-01-01 to {pc.max(g['CreatedOn'])}\n"
-                f"Columns     : CreatedOn (date) | Marketplace | ItemName | Quantity\n"
-                f"Quantity    : sum of Ordered Quantity per CreatedOn + Marketplace + ItemName, ALL order statuses\n"
-                f"              (including cancelled and returned); {total:,} units in {n:,} rows.\n")
+                f"Columns     : CreatedOn (date) | Marketplace | Brand | TypeOfItem | OrderStatus | ItemName | Quantity\n"
+                f"Quantity    : sum of Ordered Quantity per row; NOTHING is filtered out ({total:,} units in {n:,} rows).\n"
+                f"Online Official (Power BI) = Brand SCARLETT + TypeOfItem REGULER/ACTIVITY + OrderStatus not CANCELLED*\n"
+                f"              + Marketplace not ENDORSE. Tick those filters in Excel to get the same number.\n")
     upload(token, note, "_last_updated.txt")
     remove_old(token)
-    st.upload_from_string(json.dumps({"rows": n, "quantity": total, "at": now.isoformat(), "format": "daily-qty",
+    st.upload_from_string(json.dumps({"rows": n, "quantity": total, "at": now.isoformat(), "format": "daily-qty-7",
                                       "source_updated": sblob.updated.isoformat(), "sha": sha}))
 
 
