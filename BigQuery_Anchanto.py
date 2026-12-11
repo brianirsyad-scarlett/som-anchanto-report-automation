@@ -12,6 +12,7 @@ COMBINED ANCHANTO PROCESSING SCRIPT (GCS INPUT/OUTPUT)
 import io
 import os
 import re
+import sys
 import csv
 import tempfile
 import numpy as np
@@ -64,6 +65,53 @@ OUTPUT_PARQUET_BLOB = "sales_parquet/raw/primary/anchanto/Anchanto.parquet"
 # mid-step and Anchanto.parquet stopped updating. Override with ANCHANTO_MAX_WORKERS.
 MAX_WORKERS = int(os.environ.get("ANCHANTO_MAX_WORKERS", "2"))
 DELETE_SOURCE = True
+
+# An .xlsx sheet holds at most 1,048,576 rows including the header. From 2026-12-08 the
+# Dec 1-10 report outgrew that (1.09M -> 1.45M rows); every run failed to save it, the
+# report stayed in raw/ and "Anchanto 26 12 Dec (1)" froze at the Dec 8 copy, so 9-10 Dec
+# were missing downstream. A bigger period is now written as one file with several sheets
+# (same file name, so every reader keeps finding it) and step 2 reads all its sheets.
+MAX_XLSX_ROWS = 1_048_575
+
+
+def write_excel(df, target):
+    """Write df to an .xlsx path or file object, over several sheets if it is too big for one."""
+    if len(df) <= MAX_XLSX_ROWS:
+        df.to_excel(target, index=False, engine='openpyxl')
+        return
+    from openpyxl import Workbook
+    wb = Workbook(write_only=True)   # streams rows: a 1.4M-row normal workbook needs several GB
+    header = [str(c) for c in df.columns]
+    for n, start in enumerate(range(0, len(df), MAX_XLSX_ROWS), 1):
+        ws = wb.create_sheet(f"Sheet{n}")
+        ws.append(header)
+        part = df.iloc[start:start + MAX_XLSX_ROWS].astype(object)
+        part = part.where(part.notna(), None)
+        for row in part.itertuples(index=False, name=None):
+            ws.append(row)
+    wb.save(target)
+
+
+def read_excel_all_sheets(source, **kwargs):
+    """Read every sheet of an .xlsx (see write_excel) as one DataFrame."""
+    sheets = pd.read_excel(source, sheet_name=None, engine='openpyxl', **kwargs)
+    frames = list(sheets.values())
+    return frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
+
+
+RAW_PERIOD = re.compile(r"_(\d{4})-(\d{2})-\d{2}_(\d{4})-(\d{2})-\d{2}\.csv$")
+
+
+def is_recent_period(raw_name, today=None):
+    """True if a raw report's period ("..._2026-12-01_2026-12-10.csv") ends in the current
+    or previous month: a failure there means the reports people use are missing days."""
+    m = RAW_PERIOD.search(raw_name)
+    if not m:
+        return False
+    today = today or datetime.now()
+    end = (int(m.group(3)), int(m.group(4)))
+    prev = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+    return end >= prev
 
 # Allowed values for the Marketplace column
 ALLOWED_MARKETPLACE_VALUES = {
@@ -326,10 +374,11 @@ def process_b2c_gcs_blob(blob, bucket, used_filenames_lock, used_filenames):
 
     try:
         excel_buffer = io.BytesIO()
-        if USE_POLARS and isinstance(filtered_df, pl.DataFrame):
-            filtered_df.to_pandas().to_excel(excel_buffer, index=False, engine='openpyxl')
-        else:
-            filtered_df.to_excel(excel_buffer, index=False, engine='openpyxl')
+        pdf = filtered_df.to_pandas() if (USE_POLARS and isinstance(filtered_df, pl.DataFrame)) else filtered_df
+        if len(pdf) > MAX_XLSX_ROWS:
+            print(f"   ✂️  {len(pdf):,} rows exceed one Excel sheet -> writing "
+                  f"{-(-len(pdf) // MAX_XLSX_ROWS)} sheets in {final_filename}")
+        write_excel(pdf, excel_buffer)
         excel_buffer.seek(0)
         
         out_blob.upload_from_file(excel_buffer, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -369,7 +418,7 @@ def excel_to_csv_gcs(excel_blob, bucket):
 
         if should_convert:
             excel_bytes = excel_blob.download_as_bytes()
-            df = pd.read_excel(io.BytesIO(excel_bytes), engine='openpyxl')
+            df = read_excel_all_sheets(io.BytesIO(excel_bytes))
             
             csv_buffer = io.StringIO()
             df.to_csv(csv_buffer, index=False, encoding='utf-8-sig')
@@ -640,6 +689,8 @@ def main():
     print(f"🗑️  Delete Source .csv Files: {DELETE_SOURCE}")
     print("=" * 70)
 
+    recent_failures = []   # failures that leave current/previous-month data missing
+
     # STEP 1
     print("\n" + "🔹" * 35)
     print("STEP 1: Processing B2C_Order_Report CSV files in GCS")
@@ -680,6 +731,8 @@ def main():
                     failed += 1
                     print(f"\n❌ FAILED: {in_name}")
                     print(f"   • Error: {msg}")
+                    if is_recent_period(in_name):
+                        recent_failures.append(f"step 1 {in_name}: {msg}")
 
         resolve_period_duplicates(bucket)
 
@@ -720,6 +773,7 @@ def main():
                     failed += 1
                     print(f"\n❌ FAILED: {xl_name}")
                     print(f"   • Error: {msg}")
+                    recent_failures.append(f"step 2 {xl_name}: {msg}")
 
         print("\n" + "-" * 70)
         print(f"STEP 2 COMPLETE:")
@@ -744,6 +798,14 @@ def main():
         print("✅ Original B2C .csv blobs have been DELETED from GCS")
     else:
         print("ℹ️  Original B2C .csv blobs were preserved (DELETE_SOURCE = False)")
+
+    # Exit non-zero so the workflow's "Mail on failure" step raises an issue. Before
+    # 2026-12-11 a failed recent period only printed ❌ and the run stayed green for 3 days.
+    if recent_failures:
+        print("\n❌ Current/previous-month data could not be processed:")
+        for f in recent_failures:
+            print(f"   • {f}")
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

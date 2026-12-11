@@ -114,5 +114,16 @@ jobs:
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
+        # BigQuery_Anchanto.py also exits 1 when a current/previous-month report could not be
+        # processed (e.g. too big for Excel, 2026-12-08). The pipeline runs hourly, so mail
+        # at most once a day while it keeps failing rather than every run.
         run: |
-          gh issue create --repo "$GITHUB_REPOSITORY" --assignee brianirsyad-scarlett             --title "MAIL|Anchanto pipeline failed"             --body "A step failed - see the run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          title="MAIL|Anchanto pipeline failed"
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          if gh issue list --repo "$GITHUB_REPOSITORY" --state all --search "\"$title\" in:title created:>=$since" --json number --jq '.[0].number' | grep -q .; then
+            echo "already mailed in the last 24 h - not mailing again"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --assignee brianirsyad-scarlett \
+              --title "$title" \
+              --body "A step failed - see the run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. Close this issue once runs pass again."
+          fi
