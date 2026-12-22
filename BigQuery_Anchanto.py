@@ -127,6 +127,11 @@ ALLOWED_MARKETPLACE_VALUES = {
     "MPL_Tokopedia & Shop",
 }
 
+# Exports that name the shop instead of the channel, rewritten before validation.
+MARKETPLACE_ALIASES = {
+    "scentsofkala_54449": "MPL_Tiktok Shop",  # Kala brand's TikTok shop
+}
+
 EXPECTED_COLUMNS = [
     "Marketplace", "Order Date", "Order Number", "Item Upc", "Item Name",
     "Ordered Quantity", "Order Status", "Customer Name", "Shipping City",
@@ -273,6 +278,11 @@ def filter_and_validate(df):
     df['Marketplace_clean'] = df['Marketplace'].astype(str).str.strip()
     df = df[df['Marketplace_clean'] != '']
     removed_empty = before_empty - len(df)
+
+    aliased = df['Marketplace_clean'].isin(MARKETPLACE_ALIASES)
+    if aliased.any():
+        renamed = df.loc[aliased, 'Marketplace_clean'].map(MARKETPLACE_ALIASES)
+        df.loc[aliased, ['Marketplace', 'Marketplace_clean']] = np.column_stack([renamed, renamed])
 
     invalid_mask = ~df['Marketplace_clean'].isin(ALLOWED_MARKETPLACE_VALUES)
     invalid_rows = df[invalid_mask]
