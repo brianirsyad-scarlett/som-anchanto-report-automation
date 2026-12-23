@@ -130,6 +130,8 @@ ALLOWED_MARKETPLACE_VALUES = {
 # Exports that name the shop instead of the channel, rewritten before validation.
 MARKETPLACE_ALIASES = {
     "scentsofkala_54449": "MPL_Tiktok Shop",  # Kala brand's TikTok shop
+    "MPL_TIKTOKSHOP KALA": "MPL_Tiktok Shop",
+    "MPL_Shopee Mall KALA": "MPL_Shopee Mall",
 }
 
 EXPECTED_COLUMNS = [
