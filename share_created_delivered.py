@@ -1,4 +1,4 @@
-"""Daily shared extract: Anchanto 2026 ordered quantity per created date, marketplace and item name.
+"""Daily shared extract: this year's Anchanto ordered quantity per created date, marketplace and item name.
 
 Reads the PRODUCTION parquet gs://bucket_som/sales_parquet/Anchanto.parquet (the file BigQuery and
 Power BI use) and writes ONE csv with four columns:
@@ -41,7 +41,8 @@ BUCKET = os.environ.get("GCS_BUCKET", "bucket_som")
 SRC_BLOB = os.environ.get("SRC_BLOB", "sales_parquet/Anchanto.parquet")
 TOKEN_BLOB = "_state/som-sellthrough/msal_token_cache.json"
 STATE_BLOB = "_state/anchanto-share/last_publish.json"
-YEAR = int(os.environ.get("YEAR", "2026"))
+# The current year in WIB, one file per year; last year's file stays as last published.
+YEAR = int(os.environ.get("YEAR") or dt.datetime.now(ZoneInfo("Asia/Jakarta")).year)
 OUT_NAME = f"Anchanto_Daily_Quantity_{YEAR}.csv"
 SHARE_URL = os.environ.get(
     "SHARE_URL",
@@ -189,7 +190,8 @@ def main():
     st = bucket.blob(STATE_BLOB)
     last = json.loads(st.download_as_text()) if st.exists() else {}
     is_new_fmt = last.get("format") == "daily-qty-9"
-    if is_new_fmt and last.get("source_updated") == sblob.updated.isoformat() and not FORCE:
+    same_year = last.get("year", 2026) == YEAR   # state written before "year" was stored is 2026
+    if is_new_fmt and same_year and last.get("source_updated") == sblob.updated.isoformat() and not FORCE:
         print("source unchanged since the last publish - nothing to do", flush=True)
         return
     if os.environ.get("SRC_LOCAL"):          # local test: use a copy that is already on disk
@@ -198,10 +200,13 @@ def main():
         sblob.download_to_filename(src)
     rows_in, g = build(src)
     n = g.num_rows
+    if not n:
+        print(f"no orders created in {YEAR} yet - nothing to publish", flush=True)
+        return
     total = pc.sum(g["Quantity"]).as_py()
     print(f"source lines {YEAR}: {rows_in:,} -> {n:,} rows, quantity {total:,}; "
           f"CreatedOn {pc.min(g['CreatedOn'])} .. {pc.max(g['CreatedOn'])}", flush=True)
-    if is_new_fmt and last.get("rows") and n < MIN_RATIO * last["rows"] and not FORCE:
+    if is_new_fmt and same_year and last.get("rows") and n < MIN_RATIO * last["rows"] and not FORCE:
         sys.exit(f"Not published: {n:,} rows is below {MIN_RATIO:.0%} of the last publish ({last['rows']:,}). "
                  "Re-run with force=true if the drop is real.")
 
@@ -225,7 +230,7 @@ def main():
                 f"              + Marketplace not ENDORSE. Tick those filters in Excel to get the same number.\n")
     upload(token, note, "_last_updated.txt")
     remove_old(token)
-    st.upload_from_string(json.dumps({"rows": n, "quantity": total, "at": now.isoformat(), "format": "daily-qty-9",
+    st.upload_from_string(json.dumps({"rows": n, "quantity": total, "at": now.isoformat(), "format": "daily-qty-9", "year": YEAR,
                                       "source_updated": sblob.updated.isoformat(), "sha": sha}))
 
 
